@@ -17,6 +17,7 @@ from .library import (
     anima_models,
     anima_train_utils,
     anima_utils,
+    compile_utils,
     flux_train_utils,
     qwen_image_autoencoder_kl,
     sd3_train_utils,
@@ -44,6 +45,8 @@ class AnimaNetworkTrainer(train_network.NetworkTrainer):
         train_dataset_group: Union[train_util.DatasetGroup, train_util.MinimalDataset],
         val_dataset_group: Optional[train_util.DatasetGroup] = None,
     ):
+        flux_train_utils.log_timestep_sampling_info(args)
+
         if args.fp8_base or args.fp8_base_unet:
             logger.warning("fp8_base and fp8_base_unet are not supported for Anima.")
             args.fp8_base = False
@@ -78,6 +81,16 @@ class AnimaNetworkTrainer(train_network.NetworkTrainer):
                 args.blocks_to_swap is None or args.blocks_to_swap == 0
             ), "blocks_to_swap is not supported with unsloth_offload_checkpointing"
 
+        if args.compile:
+            assert not args.torch_compile, (
+                "--compile (per-block torch.compile) and --torch_compile (accelerate dynamo) cannot be used together"
+                " / --compile（ブロック単位torch.compile）と--torch_compile（accelerate dynamo）は併用できません"
+            )
+            assert not (args.compile_fullgraph and args.split_attn), (
+                "--compile_fullgraph cannot be used with --split_attn (split attention uses dynamic control flow)"
+                " / --compile_fullgraphは--split_attnと併用できません（split attentionは動的な制御フローを使用します）"
+            )
+
         train_dataset_group.verify_bucket_reso_steps(16)
         if val_dataset_group is not None:
             val_dataset_group.verify_bucket_reso_steps(16)
@@ -90,9 +103,7 @@ class AnimaNetworkTrainer(train_network.NetworkTrainer):
         qwen3_text_encoder.eval()
 
         logger.info("Loading Anima VAE...")
-        vae = qwen_image_autoencoder_kl.load_vae(
-            args.vae, device="cpu", disable_mmap=True, spatial_chunk_size=args.vae_chunk_size, disable_cache=args.vae_disable_cache
-        )
+        vae = anima_train_utils.load_qwen_image_vae(args, device="cpu", disable_mmap=True)
         vae.to(weight_dtype)
         vae.eval()
         vae.enable_slicing()  # encode one sample at a time to avoid VRAM spikes with batch > 1
@@ -389,7 +400,9 @@ class AnimaNetworkTrainer(train_network.NetworkTrainer):
         return loss
 
     def get_sai_model_spec(self, args):
-        return train_util.get_sai_model_spec(None, args, False, True, False)
+        # anima="preview" -> modelspec.architecture "anima-preview/lora". Without it the
+        # LoRA is mislabelled as stable-diffusion-v1/lora.
+        return train_util.get_sai_model_spec(None, args, False, True, False, anima="preview")
 
     def update_metadata(self, metadata, args):
         metadata["ss_weighting_scheme"] = args.weighting_scheme
@@ -414,12 +427,21 @@ class AnimaNetworkTrainer(train_network.NetworkTrainer):
             unet.enable_gradient_checkpointing(unsloth_offload=True)
 
         if not self.is_swapping_blocks:
-            return super().prepare_unet_with_accelerator(args, accelerator, unet)
+            model = super().prepare_unet_with_accelerator(args, accelerator, unet)
+        else:
+            model = unet
+            model = accelerator.prepare(model, device_placement=[not self.is_swapping_blocks])
+            accelerator.unwrap_model(model).move_to_device_except_swap_blocks(accelerator.device)
+            accelerator.unwrap_model(model).prepare_block_swap_before_forward()
 
-        model = unet
-        model = accelerator.prepare(model, device_placement=[not self.is_swapping_blocks])
-        accelerator.unwrap_model(model).move_to_device_except_swap_blocks(accelerator.device)
-        accelerator.unwrap_model(model).prepare_block_swap_before_forward()
+        # CUDA perf switches are independent of torch.compile; apply whenever requested.
+        compile_utils.apply_cuda_optimizations(args)
+
+        if args.compile:
+            # Apply per-block torch.compile to the DiT blocks. Reach the real Anima via
+            # unwrap_model so we mutate the underlying ModuleList regardless of any DDP wrapper.
+            dit = accelerator.unwrap_model(model)
+            compile_utils.compile_transformer(args, dit, [dit.blocks], disable_linear=self.is_swapping_blocks)
 
         return model
 
@@ -429,8 +451,9 @@ class AnimaNetworkTrainer(train_network.NetworkTrainer):
 
 
 def setup_parser() -> argparse.ArgumentParser:
+    # train_network.setup_parser() already calls add_dit_training_arguments; calling it
+    # again here raises "conflicting option string: --cache_text_encoder_outputs".
     parser = train_network.setup_parser()
-    train_util.add_dit_training_arguments(parser)
     anima_train_utils.add_anima_training_arguments(parser)
     parser.add_argument(
         "--unsloth_offload_checkpointing",

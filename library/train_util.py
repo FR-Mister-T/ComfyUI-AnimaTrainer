@@ -839,7 +839,10 @@ class BaseDataset(torch.utils.data.Dataset):
 
                 flex_tokens = dropout_tags(flex_tokens)
 
-                caption = ", ".join(fixed_tokens + flex_tokens + fixed_suffix_tokens)
+                # rejoin with the subset's own separator: the tokens were split on
+                # caption_separator, so hardcoding ", " here silently rewrites captions
+                # that use a custom separator (upstream 409ce9d)
+                caption = f"{subset.caption_separator} ".join(fixed_tokens + flex_tokens + fixed_suffix_tokens)
 
             # process secondary separator
             if subset.secondary_separator:
@@ -3357,6 +3360,7 @@ def get_sai_model_spec(
     is_stable_diffusion_ckpt: Optional[bool] = None,  # None for TI and LoRA
     sd3: str = None,
     flux: str = None,
+    anima: str = None,
 ):
     timestamp = time.time()
 
@@ -3392,6 +3396,7 @@ def get_sai_model_spec(
         clip_skip=args.clip_skip,  # None or int
         sd3=sd3,
         flux=flux,
+        anima=anima,
     )
     return metadata
 
@@ -4056,6 +4061,26 @@ def add_dit_training_arguments(parser: argparse.ArgumentParser):
         type=float,
         default=1.29,
         help="Scale of mode weighting scheme. Only effective when using the `'mode'` as the `weighting_scheme` / モード重み付けスキームのスケール",
+    )
+    parser.add_argument(
+        "--show_timesteps",
+        type=str,
+        default=None,
+        choices=["console", "image"],
+        help="visualize the actual sampled timestep distribution and loss weighting for the current settings, then exit. "
+        "'console' prints an ASCII histogram, 'image' shows a matplotlib plot. "
+        "Resolution-dependent sampling (e.g. flux_shift) assumes ~1024px. "
+        " / 現在の設定で実際にサンプリングされるタイムステップ分布とloss weightingを可視化して終了する。"
+        "'console'はASCIIヒストグラム、'image'はmatplotlibで表示。flux_shift等の解像度依存サンプリングは約1024px想定。",
+    )
+    parser.add_argument(
+        "--show_timesteps_resolution",
+        type=str,
+        default="1024",
+        help="image resolution (pixels) assumed by --show_timesteps for resolution-dependent sampling (e.g. flux_shift). "
+        "Comma-separated: a single value is used for both H and W, two values are H,W (W,H gives the same result). Default: 1024. "
+        " / --show_timesteps が解像度依存サンプリング（flux_shift等）で想定する画像解像度（ピクセル）。"
+        "カンマ区切りで、数値が1つならH/W両方に、2つならH,Wに使用（W,Hでも結果は同じ）。デフォルト: 1024。",
     )
 
     # offloading

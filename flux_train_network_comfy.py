@@ -4,7 +4,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple, Union
 import argparse
 from .library import flux_models, flux_train_utils, flux_utils, sd3_train_utils, strategy_base, strategy_flux, train_util
-from .train_network import NetworkTrainer, clean_memory_on_device, setup_parser
+from .train_network import NetworkTrainer, clean_memory_on_device, setup_parser as train_network_setup_parser
 
 from accelerate import Accelerator
 
@@ -495,6 +495,8 @@ class FluxNetworkTrainer(NetworkTrainer):
 
 
 def setup_parser() -> argparse.ArgumentParser:
-    parser = setup_parser()
-    train_util.add_dit_training_arguments(parser)
+    # Must call the imported train_network.setup_parser, not this function (it shadows the
+    # import and would recurse). That call already adds the DiT training arguments.
+    parser = train_network_setup_parser()
     flux_train_utils.add_flux_train_arguments(parser)
+    return parser

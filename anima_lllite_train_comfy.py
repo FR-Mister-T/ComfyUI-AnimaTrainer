@@ -77,6 +77,8 @@ class AnimaLLLiteTrainer:
         deepspeed_utils.prepare_deepspeed_args(args)
         setup_logging(args, reset=True)
 
+        flux_train_utils.log_timestep_sampling_info(args)
+
         if not args.skip_cache_check:
             args.skip_cache_check = args.skip_latents_validity_check
 
@@ -180,13 +182,7 @@ class AnimaLLLiteTrainer:
 
         # VAE
         logger.info("Loading Anima VAE...")
-        vae = qwen_image_autoencoder_kl.load_vae(
-            args.vae,
-            device="cpu",
-            disable_mmap=True,
-            spatial_chunk_size=getattr(args, "vae_chunk_size", 0),
-            disable_cache=getattr(args, "vae_disable_cache", False),
-        )
+        vae = anima_train_utils.load_qwen_image_vae(args, device="cpu", disable_mmap=True)
         self.vae = vae
 
         if args.cache_latents:
@@ -456,7 +452,7 @@ class AnimaLLLiteTrainer:
         save_path = os.path.join(self.args.output_dir, ckpt_name)
         unwrapped_lllite = self.accelerator.unwrap_model(self.wrapper).lllite
 
-        sai_metadata = train_util.get_sai_model_spec(None, self.args, False, False, False, is_stable_diffusion_ckpt=True)
+        sai_metadata = train_util.get_sai_model_spec(None, self.args, False, False, False, is_stable_diffusion_ckpt=True, anima="preview")
         sai_metadata["modelspec.architecture"] = "anima-preview/control-net-lllite"
         sai_metadata["lllite.version"] = LLLITE_ARCH_VERSION
         sai_metadata["lllite.cond_emb_dim"] = str(self.args.cond_emb_dim)

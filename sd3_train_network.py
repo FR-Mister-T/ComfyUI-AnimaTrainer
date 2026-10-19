@@ -480,7 +480,8 @@ class Sd3NetworkTrainer(train_network.NetworkTrainer):
 
 
 def setup_parser() -> argparse.ArgumentParser:
+    # train_network.setup_parser() already calls add_dit_training_arguments; calling it
+    # again here raises "conflicting option string: --cache_text_encoder_outputs".
     parser = train_network.setup_parser()
-    train_util.add_dit_training_arguments(parser)
     sd3_train_utils.add_sd3_training_arguments(parser)
     return parser
