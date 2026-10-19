@@ -1,3 +1,5 @@
+Edit 20/10/2026 => added MOSS-Image LoRA training nodes (port of the sd-scripts MOSS-Image trainer), see the MOSS-Image section below
+
 Edit 19/10/2026 => added Krea 2 LoRA training nodes (musubi-tuner backend). On AMD GPUs it only works with `export TORCH_BLAS_PREFER_HIPBLASLT=0`, see the Krea 2 section below
 
 Edit 10/05/2026 => implemented the last Anima feature from sd-script "control_net_lllite_anima" , untested yet
@@ -61,6 +63,23 @@ export TORCH_BLAS_PREFER_HIPBLASLT=0   # REQUIRED for Krea 2 training: use rocBL
 Without it, Krea 2 LoRA training causes GPU resets on gfx1201 (AMD's ROCm PyTorch guidance for fine-tuning on Radeon).
 It must be exported before ComfyUI starts; setting it inside a running ComfyUI has no effect.
 Example workflow: `example_workflows/KREA2-LoRa-6LOOPS-Trainer.json`
+
+## MOSS-Image LoRA training
+
+Nodes are under `FluxTrainer/MOSS-Image` and work like the Anima ones. Example workflow: `example_workflows/moss_image_lora_train_example.json`
+
+Models (all bf16, ComfyUI single files from [Comfy-Org/MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image)):
+- `models/diffusion_models/moss_image_base_bf16.safetensors` (train on the **Base** model)
+- `models/text_encoders/qwen3.5_9b_bf16.safetensors` (Qwen3.5-9B)
+- `models/vae/flux2-vae.safetensors` (FLUX.2 VAE)
+
+The tokenizer is downloaded once from Hugging Face (`OpenMOSS-Team/MOSS-Image-Base`), so the first run needs internet.
+For offline use, point `tokenizer_cache_dir` in the Model Select node at a local tokenizer folder.
+
+The defaults follow the official recipe: `timestep_sampling=sigma`, `logit_normal` with mean -1.09 / std 0.95, flow shift 1.0, rank 16.
+Keep "cache text encoder outputs" on: the 16GB text encoder then leaves the GPU after caching, and training a bf16 LoRA uses about 16GB of VRAM.
+ConvRot INT8 (`convrot_int8`, `convrot_int8_text_encoder`) is **experimental on AMD**: its kernels pass the unit tests on gfx1201, but no full training run has been done with it yet.
+The trained LoRA loads in ComfyUI with the normal LoRA loader (no conversion needed).
 
 ---
 
