@@ -39,4 +39,12 @@ try:
 except Exception as e:
     logging.getLogger(__name__).warning(f"Krea 2 training nodes failed to load: {e}")
 
+try:
+    from .nodes_moss_image import NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_MOSS_IMAGE
+    from .nodes_moss_image import NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_MOSS_IMAGE
+    NODE_CLASS_MAPPINGS.update(NODE_CLASS_MAPPINGS_MOSS_IMAGE)
+    NODE_DISPLAY_NAME_MAPPINGS.update(NODE_DISPLAY_NAME_MAPPINGS_MOSS_IMAGE)
+except Exception as e:
+    logging.getLogger(__name__).warning(f"MOSS-Image training nodes failed to load: {e}")
+
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
