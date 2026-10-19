@@ -292,6 +292,40 @@ def generate_latents(
 # region sample images during training
 
 
+def load_sample_prompts(sample_prompts) -> list:
+    """args.sample_prompts is a list of strings from ComfyUI, or a prompt file path."""
+    if isinstance(sample_prompts, list):
+        raw = [p for p in sample_prompts if not isinstance(p, str) or (p.strip() and p[0] != "#")]
+        prompts = []
+        for i, p in enumerate(raw):
+            d = train_util.line_to_prompt_dict(p) if isinstance(p, str) else dict(p)
+            d["enum"] = i
+            d.pop("subset", None)
+            prompts.append(d)
+        return prompts
+    if sample_prompts is not None and os.path.isfile(sample_prompts):
+        return train_util.load_prompts(sample_prompts)
+    return []
+
+
+def _apply_validation_settings(prompt_dict: dict, validation_settings: Optional[dict]) -> dict:
+    """Overrides from the MossImageTrainValidationSettings node."""
+    if not validation_settings:
+        return prompt_dict
+    merged = dict(prompt_dict)
+    for src, dst in [
+        ("width", "width"),
+        ("height", "height"),
+        ("guidance_scale", "scale"),
+        ("flow_shift", "flow_shift"),
+        ("seed", "seed"),
+        ("steps", "sample_steps"),
+    ]:
+        if src in validation_settings:
+            merged[dst] = validation_settings[src]
+    return merged
+
+
 def sample_images(
     accelerator: Accelerator,
     args: argparse.Namespace,
@@ -304,25 +338,29 @@ def sample_images(
     text_encoding_strategy,
     sample_prompts_te_outputs=None,
     prompt_replacement=None,
+    force=False,
+    validation_settings=None,
 ):
     """Generate sample images during training with the official sampler settings (steps 50, CFG 3.0, flow shift 5.0,
     uncond skip layer 22 by default). Per prompt options: `--w`, `--h`, `--s`, `--l`, `--fs`, `--n`, `--d`."""
-    if steps == 0:
-        if not args.sample_at_first:
-            return
-    else:
-        if args.sample_every_n_steps is None and args.sample_every_n_epochs is None:
-            return
-        if args.sample_every_n_epochs is not None:
-            if epoch is None or epoch % args.sample_every_n_epochs != 0:
+    if not force:
+        if steps == 0:
+            if not args.sample_at_first:
                 return
         else:
-            if steps % args.sample_every_n_steps != 0 or epoch is not None:
+            if args.sample_every_n_steps is None and args.sample_every_n_epochs is None:
                 return
+            if args.sample_every_n_epochs is not None:
+                if epoch is None or epoch % args.sample_every_n_epochs != 0:
+                    return
+            else:
+                if steps % args.sample_every_n_steps != 0 or epoch is not None:
+                    return
 
     logger.info(f"Generating sample images at step {steps}")
-    if not os.path.isfile(args.sample_prompts) and sample_prompts_te_outputs is None:
-        logger.error(f"No prompt file: {args.sample_prompts}")
+    prompts = load_sample_prompts(args.sample_prompts)
+    if not prompts:
+        logger.error(f"No sample prompts: {args.sample_prompts}")
         return
 
     dit = accelerator.unwrap_model(dit)
@@ -333,7 +371,6 @@ def sample_images(
 
     distributed_state = PartialState()  # for multi gpu distributed inference. this is a singleton, so it's safe to use it here
 
-    prompts = train_util.load_prompts(args.sample_prompts)
     save_dir = os.path.join(args.output_dir, "sample")
     os.makedirs(save_dir, exist_ok=True)
 
@@ -346,6 +383,7 @@ def sample_images(
         pass
 
     def _run_one(prompt_dict):
+        prompt_dict = _apply_validation_settings(prompt_dict, validation_settings)
         dit.prepare_block_swap_before_forward()
         _sample_image_inference(
             accelerator,
