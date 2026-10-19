@@ -39,15 +39,15 @@ https://github.com/FR-Mister-T/ComfyUI-AnimaTrainer/blob/master/readme-anima-par
 ### Required env vars in your starting script for comfyui `start_comfy.sh`
 
 ```bash
-export TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=0   # MUST be 0 — crashes gfx1201 at step ~123 otherwise
-# MIGRAPHX_MLIR_USE_SPECIFIC_OPS="attention"       # keep commented out — same crash risk on new arch
+# MIGRAPHX_MLIR_USE_SPECIFIC_OPS="attention"       # keep commented out — MLIR attention path is unstable on gfx1201
 export HSA_ENABLE_SDMA=0                            # standard AMD stability workaround
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True  # reduces fragmentation
 ```
 
-`TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` causes a GPU page fault (gfxhub GCVM_L2_PROTECTION_FAULT)
-around step 100–123 because AOTriton kernels are JIT-compiled lazily and are untested on gfx1201.
-The crash takes down the whole system (display GPU).
+**AOTriton (updated 19/10/2026):** an earlier version of this README said `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL`
+had to be `0`. That advice is withdrawn: ComfyUI's `main.py` force-sets it to `1` at startup, so exporting `0` in the
+start script never took effect, and all training runs since June 2026 (Anima, Krea 2) ran with the AOTriton kernels
+enabled and were stable on gfx1201. No need to set this variable.
 
 
 ## Krea 2 LoRA training (AMD GPUs)
