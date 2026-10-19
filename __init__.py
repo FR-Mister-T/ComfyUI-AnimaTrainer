@@ -31,4 +31,12 @@ try:
 except Exception as e:
     logging.getLogger(__name__).warning(f"Z-Image training nodes failed to load: {e}")
 
+try:
+    from .nodes_krea2 import NODE_CLASS_MAPPINGS as NODE_CLASS_MAPPINGS_KREA2
+    from .nodes_krea2 import NODE_DISPLAY_NAME_MAPPINGS as NODE_DISPLAY_NAME_MAPPINGS_KREA2
+    NODE_CLASS_MAPPINGS.update(NODE_CLASS_MAPPINGS_KREA2)
+    NODE_DISPLAY_NAME_MAPPINGS.update(NODE_DISPLAY_NAME_MAPPINGS_KREA2)
+except Exception as e:
+    logging.getLogger(__name__).warning(f"Krea 2 training nodes failed to load: {e}")
+
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

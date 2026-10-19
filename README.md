@@ -1,3 +1,5 @@
+Edit 19/10/2026 => added Krea 2 LoRA training nodes (musubi-tuner backend). On AMD GPUs it only works with `export TORCH_BLAS_PREFER_HIPBLASLT=0`, see the Krea 2 section below
+
 Edit 10/05/2026 => implemented the last Anima feature from sd-script "control_net_lllite_anima" , untested yet
 
 Edit 02/05/2026 => ComfyUI updated some commands that broke the nodes, it should work now
@@ -46,6 +48,19 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True  # reduces fragmentation
 `TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1` causes a GPU page fault (gfxhub GCVM_L2_PROTECTION_FAULT)
 around step 100–123 because AOTriton kernels are JIT-compiled lazily and are untested on gfx1201.
 The crash takes down the whole system (display GPU).
+
+
+## Krea 2 LoRA training (AMD GPUs)
+
+Krea 2 training only works on an AMD GPU if your ComfyUI start script contains this line:
+
+```bash
+export TORCH_BLAS_PREFER_HIPBLASLT=0   # REQUIRED for Krea 2 training: use rocBLAS instead of hipBLASLt GEMMs
+```
+
+Without it, Krea 2 LoRA training causes GPU resets on gfx1201 (AMD's ROCm PyTorch guidance for fine-tuning on Radeon).
+It must be exported before ComfyUI starts; setting it inside a running ComfyUI has no effect.
+Example workflow: `example_workflows/KREA2-LoRa-6LOOPS-Trainer.json`
 
 ---
 
