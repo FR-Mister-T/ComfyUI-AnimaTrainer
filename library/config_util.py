@@ -26,6 +26,7 @@ from voluptuous import (
 
 from . import train_util
 from .train_util import (
+    DEFAULT_MULTILINE_CAPTION_SEPARATOR,
     DreamBoothSubset,
     FineTuningSubset,
     ControlNetSubset,
@@ -61,6 +62,8 @@ class BaseSubsetParams:
     keep_tokens_separator: str = (None,)
     secondary_separator: Optional[str] = None
     enable_wildcard: bool = False
+    enable_multiline_caption: bool = False
+    multiline_caption_separator: str = DEFAULT_MULTILINE_CAPTION_SEPARATOR
     color_aug: bool = False
     flip_aug: bool = False
     face_crop_aug_range: Optional[Tuple[float, float]] = None
@@ -188,6 +191,8 @@ class ConfigSanitizer:
         "secondary_separator": str,
         "caption_separator": str,
         "enable_wildcard": bool,
+        "enable_multiline_caption": bool,
+        "multiline_caption_separator": str,
         "token_warmup_min": int,
         "token_warmup_step": Any(float, int),
         "caption_prefix": str,
@@ -530,6 +535,8 @@ def generate_dataset_group_by_blueprint(dataset_group_blueprint: DatasetGroupBlu
           caption_tag_dropout_rate: {subset.caption_tag_dropout_rate}
           caption_prefix: {subset.caption_prefix}
           caption_suffix: {subset.caption_suffix}
+          enable_multiline_caption: {subset.enable_multiline_caption}
+          multiline_caption_separator: {subset.multiline_caption_separator}
           color_aug: {subset.color_aug}
           flip_aug: {subset.flip_aug}
           face_crop_aug_range: {subset.face_crop_aug_range}

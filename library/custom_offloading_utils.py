@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import time
-from typing import Optional
+from typing import Any, Callable, Optional
 import torch
 import torch.nn as nn
 
@@ -156,16 +156,34 @@ class ModelOffloader(Offloader):
     supports forward offloading
     """
 
-    def __init__(self, blocks: list[nn.Module], num_blocks: int, blocks_to_swap: int, device: torch.device, debug: bool = False):
+    def __init__(
+        self,
+        blocks: list[nn.Module],
+        num_blocks: int,
+        blocks_to_swap: int,
+        device: torch.device,
+        debug: bool = False,
+        supports_backward: bool = True,
+    ):
         super().__init__(num_blocks, blocks_to_swap, device, debug)
+
+        self.supports_backward = supports_backward
+        self.forward_only = not supports_backward  # forward only offloading: can be changed to True for inference
 
         # register backward hooks
         self.remove_handles = []
-        for i, block in enumerate(blocks):
-            hook = self.create_backward_hook(blocks, i)
-            if hook is not None:
-                handle = block.register_full_backward_hook(hook)
-                self.remove_handles.append(handle)
+        if self.supports_backward:
+            for i, block in enumerate(blocks):
+                hook = self.create_backward_hook(blocks, i)
+                if hook is not None:
+                    handle = block.register_full_backward_hook(hook)
+                    self.remove_handles.append(handle)
+
+    def set_forward_only(self, forward_only: bool):
+        # switching must wait for all pending transfers
+        for block_idx in list(self.futures.keys()):
+            self._wait_blocks_move(block_idx)
+        self.forward_only = forward_only
 
     def __del__(self):
         for handle in self.remove_handles:
@@ -204,6 +222,10 @@ class ModelOffloader(Offloader):
         if self.debug:
             print("Prepare block devices before forward")
 
+        # wait for all pending transfers
+        for block_idx in list(self.futures.keys()):
+            self._wait_blocks_move(block_idx)
+
         for b in blocks[0 : self.num_blocks - self.blocks_to_swap]:
             b.to(self.device)
             weighs_to_device(b, self.device)  # make sure weights are on device
@@ -223,8 +245,165 @@ class ModelOffloader(Offloader):
     def submit_move_blocks(self, blocks: list[nn.Module], block_idx: int):
         if self.blocks_to_swap is None or self.blocks_to_swap == 0:
             return
-        if block_idx >= self.blocks_to_swap:
+        # if backward is enabled, we do not swap blocks in forward pass more than blocks_to_swap, because it should be on GPU
+        if not self.forward_only and block_idx >= self.blocks_to_swap:
             return
         block_idx_to_cpu = block_idx
         block_idx_to_cuda = self.num_blocks - self.blocks_to_swap + block_idx
+        # this works for forward-only offloading. move upstream blocks to cuda
+        block_idx_to_cuda = block_idx_to_cuda % self.num_blocks
         self._submit_move_blocks(blocks, block_idx_to_cpu, block_idx_to_cuda)
+
+
+# region cpu offload utils
+
+
+def to_device(x: Any, device: torch.device) -> Any:
+    if isinstance(x, torch.Tensor):
+        return x.to(device)
+    elif isinstance(x, list):
+        return [to_device(elem, device) for elem in x]
+    elif isinstance(x, tuple):
+        return tuple(to_device(elem, device) for elem in x)
+    elif isinstance(x, dict):
+        return {k: to_device(v, device) for k, v in x.items()}
+    else:
+        return x
+
+
+def to_cpu(x: Any) -> Any:
+    """
+    Recursively moves torch.Tensor objects (and containers thereof) to CPU.
+
+    Args:
+        x: A torch.Tensor, or a (possibly nested) list, tuple, or dict containing tensors.
+
+    Returns:
+        The same structure as x, with all torch.Tensor objects moved to CPU.
+        Non-tensor objects are returned unchanged.
+    """
+    if isinstance(x, torch.Tensor):
+        return x.cpu()
+    elif isinstance(x, list):
+        return [to_cpu(elem) for elem in x]
+    elif isinstance(x, tuple):
+        return tuple(to_cpu(elem) for elem in x)
+    elif isinstance(x, dict):
+        return {k: to_cpu(v) for k, v in x.items()}
+    else:
+        return x
+
+
+# Unsloth Offloaded Gradient Checkpointing
+# Based on Unsloth Zoo by Daniel Han-Chen & the Unsloth team
+try:
+    from deepspeed.runtime.activation_checkpointing.checkpointing import detach_variable
+except ImportError:
+
+    def detach_variable(inputs, device=None):
+        """Detach tensors from computation graph, optionally moving to a device.
+
+        Reimplementation of deepspeed.runtime.activation_checkpointing.checkpointing.detach_variable
+        for environments without DeepSpeed installed.
+        """
+        if isinstance(inputs, tuple):
+            out = []
+            for inp in inputs:
+                if not isinstance(inp, torch.Tensor):
+                    out.append(inp)
+                    continue
+                requires_grad = inp.requires_grad
+                if device is not None:
+                    x = inp.to(device=device)
+                else:
+                    x = inp
+                x = x.detach()
+                x.requires_grad = requires_grad
+                out.append(x)
+            return tuple(out)
+        else:
+            raise RuntimeError(
+                "Only tuple of tensors is supported. Got Unsupported input type: ",
+                type(inputs).__name__,
+            )
+
+
+class UnslothOffloadedGradientCheckpointer(torch.autograd.Function):
+    """Saves VRAM by offloading activations to CPU RAM using non-blocking transfers.
+
+    Compared to standard cpu_offload_checkpointing which uses blocking transfers,
+    this uses non_blocking=True to hide CPU<->GPU transfer latency behind compute.
+    """
+
+    @staticmethod
+    @torch.amp.custom_fwd(device_type="cuda")
+    def forward(ctx, forward_function, hidden_states, *args):
+        # Remember the original device for backward pass (multi-GPU support)
+        ctx.input_device = hidden_states.device
+        saved_hidden_states = hidden_states.to("cpu", non_blocking=True)
+        with torch.no_grad():
+            output = forward_function(hidden_states, *args)
+        ctx.save_for_backward(saved_hidden_states)
+        ctx.forward_function = forward_function
+        # NOTE: args stored directly on ctx (not via save_for_backward) because
+        # the training loop holds references to these tensors, preventing GC.
+        # Using save_for_backward for all args would add complexity for no benefit.
+        ctx.args = args
+        return output
+
+    @staticmethod
+    @torch.amp.custom_bwd(device_type="cuda")
+    def backward(ctx, *grads):
+        (hidden_states,) = ctx.saved_tensors
+        hidden_states = hidden_states.to(ctx.input_device, non_blocking=True).detach()
+        hidden_states.requires_grad_(True)
+        args = detach_variable(ctx.args)
+        inputs = (hidden_states,) + args
+        with torch.enable_grad():
+            outputs = ctx.forward_function(*inputs)
+
+        output_tensors = []
+        grad_tensors = []
+        for out, grad in zip(
+            outputs if isinstance(outputs, tuple) else (outputs,), grads if isinstance(grads, tuple) else (grads,)
+        ):
+            if isinstance(out, torch.Tensor) and out.requires_grad:
+                output_tensors.append(out)
+                grad_tensors.append(grad)
+        torch.autograd.backward(output_tensors, grad_tensors)
+        return (None,) + tuple(inp.grad if isinstance(inp, torch.Tensor) else None for inp in inputs)
+
+
+@torch._disable_dynamo
+def unsloth_checkpoint(function, *args):
+    """Wrapper for UnslothOffloadedGradientCheckpointer."""
+    return UnslothOffloadedGradientCheckpointer.apply(function, *args)
+
+
+def create_cpu_offloading_wrapper(func: Callable, device: torch.device) -> Callable:
+    """
+    Create a wrapper function that offloads inputs to CPU before calling the original function
+    and moves outputs back to the specified device.
+
+    Args:
+        func: The original function to wrap.
+        device: The device to move outputs back to.
+
+    Returns:
+        A wrapped function that offloads inputs to CPU and moves outputs back to the specified device.
+    """
+
+    def wrapper(orig_func: Callable) -> Callable:
+        def custom_forward(*inputs):
+            nonlocal device, orig_func
+            cuda_inputs = to_device(inputs, device)
+            outputs = orig_func(*cuda_inputs)
+            return to_cpu(outputs)
+
+        return custom_forward
+
+    return wrapper(func)
+
+
+# endregion
+

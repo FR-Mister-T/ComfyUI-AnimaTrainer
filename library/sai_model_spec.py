@@ -63,6 +63,8 @@ ARCH_FLUX_1_DEV = "flux-1-dev"
 ARCH_FLUX_1_UNKNOWN = "flux-1"
 ARCH_ANIMA_PREVIEW = "anima-preview"
 ARCH_ANIMA_UNKNOWN = "anima-unknown"
+ARCH_MOSS_IMAGE_BASE = "moss-image-base"
+ARCH_MOSS_IMAGE_UNKNOWN = "moss-image"
 
 ADAPTER_LORA = "lora"
 ADAPTER_TEXTUAL_INVERSION = "textual-inversion"
@@ -72,6 +74,7 @@ IMPL_COMFY_UI = "https://github.com/comfyanonymous/ComfyUI"
 IMPL_DIFFUSERS = "diffusers"
 IMPL_FLUX = "https://github.com/black-forest-labs/flux"
 IMPL_ANIMA = "https://huggingface.co/circlestone-labs/Anima"
+IMPL_MOSS_IMAGE = "https://github.com/OpenMOSS/MOSS-Image"
 
 PRED_TYPE_EPSILON = "epsilon"
 PRED_TYPE_V = "v"
@@ -127,9 +130,10 @@ def build_metadata(
     sd3: Optional[str] = None,
     flux: Optional[str] = None,
     anima: Optional[str] = None,
+    moss_image: Optional[str] = None,
 ):
     """
-    sd3: only supports "m", flux: only supports "dev", anima: only supports "preview"
+    sd3: only supports "m", flux: only supports "dev", anima: only supports "preview", moss_image: only supports "base"
     """
     # if state_dict is None, hash is not calculated
 
@@ -155,6 +159,11 @@ def build_metadata(
             arch = ARCH_ANIMA_PREVIEW
         else:
             arch = ARCH_ANIMA_UNKNOWN
+    elif moss_image is not None:
+        if moss_image == "base":
+            arch = ARCH_MOSS_IMAGE_BASE
+        else:
+            arch = ARCH_MOSS_IMAGE_UNKNOWN
     elif v2:
         if v_parameterization:
             arch = ARCH_SD_V2_768_V
@@ -179,6 +188,9 @@ def build_metadata(
     elif anima is not None:
         # Anima
         impl = IMPL_ANIMA
+    elif moss_image is not None:
+        # MOSS-Image
+        impl = IMPL_MOSS_IMAGE
     elif (lora and sdxl) or textual_inversion or is_stable_diffusion_ckpt:
         # Stable Diffusion ckpt, TI, SDXL LoRA
         impl = IMPL_STABILITY_AI
@@ -237,7 +249,7 @@ def build_metadata(
             reso = (reso[0], reso[0])
     else:
         # resolution is defined in dataset, so use default
-        if sdxl or sd3 is not None or flux is not None or anima is not None:
+        if sdxl or sd3 is not None or flux is not None or anima is not None or moss_image is not None:
             reso = 1024
         elif v2 and v_parameterization:
             reso = 768
