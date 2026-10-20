@@ -27,6 +27,19 @@ ATTN_LR_PATTERN = r"layers\.\d+\.proj\.[qkvo]"
 FFN_LR_PATTERN = r"layers\.\d+\.proj\.ffn_.*"
 
 
+def set_vram_headroom(headroom_gb):
+    """Cap this process' PyTorch allocations at total VRAM minus `headroom_gb` (0 lifts the cap). The cap is
+    process-wide, so the End node lifts it again for the rest of ComfyUI."""
+    if not torch.cuda.is_available():
+        return
+    device = mm.get_torch_device()
+    total = torch.cuda.get_device_properties(device).total_memory
+    fraction = 1.0 if headroom_gb <= 0 else max(0.1, 1.0 - headroom_gb * 2**30 / total)
+    torch.cuda.set_per_process_memory_fraction(fraction, device)
+    if fraction < 1.0:
+        logger.info(f"VRAM capped at {fraction * total / 2**30:.1f} GiB ({headroom_gb:.1f} GiB kept free)")
+
+
 class MossImageModelSelect:
     @classmethod
     def INPUT_TYPES(s):
@@ -261,6 +274,16 @@ class InitMossImageLoRATraining:
                         "tooltip": "DiT blocks skipped in the CFG negative branch of sample images (official: 22). Empty disables",
                     },
                 ),
+                "vram_headroom_gb": (
+                    "FLOAT",
+                    {
+                        "default": 2.0,
+                        "min": 0.0,
+                        "max": 16.0,
+                        "step": 0.1,
+                        "tooltip": "VRAM kept free for the desktop and other apps while training (0=no cap). Without it a VRAM spike can crash the compositor and take ComfyUI down with it; with it the run fails with a normal OOM instead. Lifted by the End node",
+                    },
+                ),
             },
             "hidden": {
                 "prompt": "PROMPT",
@@ -305,9 +328,11 @@ class InitMossImageLoRATraining:
         convrot_int8_text_encoder=False,
         moss_max_token_length=4096,
         sample_uncond_skip_layers="22",
+        vram_headroom_gb=2.0,
         **kwargs,
     ):
         mm.soft_empty_cache()
+        set_vram_headroom(vram_headroom_gb)
 
         output_dir = os.path.abspath(kwargs.get("output_dir"))
         os.makedirs(output_dir, exist_ok=True)
@@ -486,6 +511,12 @@ class MossImageTrainLoop(AnimaTrainLoop):
 
 class MossImageTrainEnd(AnimaTrainEnd):
     CATEGORY = "FluxTrainer/MOSS-Image"
+
+    def endtrain(self, network_trainer, save_state):
+        try:
+            return super().endtrain(network_trainer, save_state)
+        finally:
+            set_vram_headroom(0)
 
 
 class MossImageTrainValidate(AnimaTrainValidate):

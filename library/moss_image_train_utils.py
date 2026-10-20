@@ -508,7 +508,12 @@ def _sample_image_inference(
         accelerator.device,
     )
 
-    # Decode latents in float32 outside autocast (the VAE is in float32)
+    # Decode latents in float32 outside autocast (the VAE is in float32). The full-image decode needs 4-6 GiB at 1024x1024
+    # on top of the training state, which can exhaust VRAM and crash the desktop compositor, so the DiT (~10GB) waits on
+    # the CPU meanwhile. With block swap the DiT is already partly on the CPU and stays put.
+    offload_dit = not dit.blocks_to_swap
+    if offload_dit:
+        dit.to("cpu")
     gc.collect()
     synchronize_device(accelerator.device)
     clean_memory_on_device(accelerator.device)
@@ -518,6 +523,8 @@ def _sample_image_inference(
         pixels = vae.decode_from_dit(latents.to(accelerator.device, dtype=vae.dtype))
     vae.to(org_vae_device)
     clean_memory_on_device(accelerator.device)
+    if offload_dit:
+        dit.to(accelerator.device)
 
     pixels = ((pixels[0].float().clamp(-1, 1) + 1.0) * 127.5).round().to(torch.uint8).cpu().numpy().transpose(1, 2, 0)
     image = Image.fromarray(pixels)
