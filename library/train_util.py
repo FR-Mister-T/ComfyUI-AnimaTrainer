@@ -1797,7 +1797,26 @@ class BaseDataset(torch.utils.data.Dataset):
             # [[clip_l, clip_g, t5xxl], [clip_l, clip_g, t5xxl], ...] -> [torch.stack(clip_l), torch.stack(clip_g), torch.stack(t5xxl)]
             if len(tensors_list) == 0 or tensors_list[0] == None or len(tensors_list[0]) == 0 or tensors_list[0][0] is None:
                 return None
-            return [torch.stack([converter(x[i]) for x in tensors_list]) for i in range(len(tensors_list[0]))]
+
+            # variable length elements (e.g. MOSS-Image cached text encoder outputs) are right-padded with zeros
+            result = []
+            for i in range(len(tensors_list[0])):
+                tensors = [converter(x[i]) for x in tensors_list]
+                if tensors[0].ndim == 0:
+                    # scalar value: e.g. caption dropout rate
+                    result.append(torch.stack(tensors))
+                    continue
+
+                max_len = max([len(x) for x in tensors])
+                if min([len(x) for x in tensors]) == max_len:
+                    result.append(torch.stack(tensors))
+                elif tensors[0].ndim == 1:
+                    # input_ids or mask
+                    result.append(torch.stack([torch.nn.functional.pad(x, (0, max_len - x.shape[0])) for x in tensors]))
+                else:
+                    # text encoder outputs
+                    result.append(torch.stack([torch.nn.functional.pad(x, (0, 0, 0, max_len - x.shape[0])) for x in tensors]))
+            return result
 
         # set example
         example = {}
