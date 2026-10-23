@@ -284,6 +284,16 @@ class InitMossImageLoRATraining:
                         "tooltip": "VRAM kept free for the desktop and other apps while training (0=no cap). Without it a VRAM spike can crash the compositor and take ComfyUI down with it; with it the run fails with a normal OOM instead. Lifted by the End node",
                     },
                 ),
+                "gradient_accumulation_steps": (
+                    "INT",
+                    {
+                        "default": 1,
+                        "min": 1,
+                        "max": 64,
+                        "step": 1,
+                        "tooltip": "average the gradients of N images before each weight update: an effective batch of batch_size x N with the VRAM of batch_size. Unlike a larger batch_size it mixes images of any resolution/aspect ratio, so it works with sparse buckets. max_train_steps counts updates, so N=4 sees 4x the images and takes ~4x as long per step",
+                    },
+                ),
             },
             "hidden": {
                 "prompt": "PROMPT",
@@ -329,6 +339,7 @@ class InitMossImageLoRATraining:
         moss_max_token_length=4096,
         sample_uncond_skip_layers="22",
         vram_headroom_gb=2.0,
+        gradient_accumulation_steps=1,
         **kwargs,
     ):
         mm.soft_empty_cache()
@@ -409,6 +420,9 @@ class InitMossImageLoRATraining:
             "moss_max_token_length": moss_max_token_length,
             "sample_uncond_skip_layers": sample_uncond_skip_layers,
         }
+        # the node value wins over additional_args, except at its default so `--gradient_accumulation_steps` there still works
+        if gradient_accumulation_steps > 1:
+            config_dict["gradient_accumulation_steps"] = gradient_accumulation_steps
 
         gradient_dtype_settings = {
             "fp16": {"full_fp16": True, "full_bf16": False, "mixed_precision": "fp16"},
@@ -480,14 +494,13 @@ class InitMossImageLoRATraining:
         for ds_meta in datasets_meta:
             ds_batch_size = ds_meta.get("batch_size_per_device", 1)
             buckets = (ds_meta.get("bucket_info") or {}).get("buckets") or {}
-            for bkt in buckets.values():
-                count = bkt.get("count", 0)
-                if count < ds_batch_size:
-                    reso = bkt.get("resolution", ["?", "?"])
-                    logger.warning(
-                        f"Sparse bucket {reso[0]}x{reso[1]}: {count} images < batch_size {ds_batch_size}. "
-                        f"Noisy gradients expected — drop max_bucket_reso or add images at this aspect ratio."
-                    )
+            sparse = [b for b in buckets.values() if b.get("count", 0) < ds_batch_size]
+            if sparse:
+                logger.warning(
+                    f"{len(sparse)} of {len(buckets)} buckets hold fewer than batch_size {ds_batch_size} images, so most "
+                    f"batches will be smaller than {ds_batch_size}. For a reliable larger batch use batch_size 1 with "
+                    f"gradient_accumulation_steps {ds_batch_size} instead."
+                )
 
         loss_csv_path = os.path.join(output_dir, f"{output_name}_loss.csv")
         with open(loss_csv_path, "w") as f:
