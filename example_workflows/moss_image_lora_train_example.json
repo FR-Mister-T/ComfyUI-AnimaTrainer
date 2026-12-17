@@ -973,7 +973,7 @@
         "moss_image_trainer_output",
         16,
         1.0,
-        0.0001,
+        1.0,
         1500,
         "disk",
         "disk",
